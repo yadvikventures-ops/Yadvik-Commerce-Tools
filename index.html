@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yadvik Commerce Tools</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f6f7;color:#10293d;margin:0;font:16px/1.55 system-ui}header{background:#0e2940;color:white;padding:28px 5%}main{max-width:1100px;margin:auto;padding:20px}b{color:#0a745c}header b{color:#83e2c3;letter-spacing:2px;font-size:12px}h1,h2,p{margin:5px 0 14px}h1{font-size:clamp(24px,4vw,36px)}nav,.row{display:flex;gap:8px;flex-wrap:wrap}button,input,select{font:inherit;color:inherit;border:1px solid #cbd9df;border-radius:8px;background:white;padding:9px 13px}button{font-weight:600;cursor:pointer}button[aria-pressed=true],button.primary{background:#087558;color:white;border-color:#087558}header button{color:#173449}article,section{background:white;padding:22px;border-radius:14px;margin:16px 0;border:1px solid #dce5e8;overflow:auto}label{display:grid;gap:4px;font-size:14px;font-weight:600}input,select{width:100%;min-width:0;font-weight:400}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:14px}small,footer{color:#4b6476}table{border-collapse:collapse;width:100%;margin:14px 0}td,th{padding:10px;text-align:right;white-space:nowrap;border-bottom:1px solid #dee7eb}td:first-child,th:first-child{text-align:left}th{font-size:13px;background:#edf4f4}.stat{background:#eef8f5;padding:15px;border-radius:10px}.stat b{display:block;font-size:22px}.loss{color:#ad342a}output{display:block;margin:15px 0}footer{font-size:14px}button:hover{outline:2px solid #5ac9ae}
+</style>
+<header><b>YADVIK VENTURES &nbsp; / &nbsp; COMMUNITY EDITION</b>
+<h1>Commerce tools</h1><nav></nav></header>
+<main>
+<small>Offline workspace · Fictional examples · All amounts in INR · Reload to reset</small>
+<article id="view"></article>
+<section id="settings"><h2>Cost assumptions</h2>
+<p>Enter your actual charges. Example fees are illustrative and stay fixed as prices change. Use effective costs after any applicable credits.</p>
+<div class="grid" id="shared"></div>
+<div id="rates"></div>
+<small>Sale prices include product GST. Product cost excludes recoverable GST. Each return loses packaging, outbound shipping and reverse shipping. Returned stock is assumed resellable and selling fees fully refunded. RTO, ads and overhead are excluded unless added to other costs.</small></section>
+<footer>Data stays in this tab. Check fee slabs, tax treatment and invoice requirements independently before using estimates for business decisions.</footer>
+</main>
+<script>
+'use strict';
+const markets=['Meesho','Amazon','Flipkart'];
+// ProfitDesk and MarketScout with manual fees only.
+const valid=(v,max=1e8,min=0)=>Number.isFinite(v)&&v>=min&&v<=max;
+function fees(s,m,p){
+ const {ship,reverse,commission,fixed}=s.channels[m];
+ return {ship,reverse,commission,fixed,collection:0,total:p*commission/100+fixed};
+}
+function result(s,m=s.market,j=s.supplier,p=s.channels[m].price){
+  const c=s.channels[m],q=s.quotes[j], f=fees(s,m,p), errors=[];
+  const test=(v,label,max,min)=>{if(!valid(v,max,min))errors.push(label)};
+  test(p,'selling price',1e8,.01);test(q,'supplier price');test(s.gst,'product GST',100);
+  test(s.pack,'packaging');test(s.inbound,'inbound freight');test(s.ads,'ads');test(s.overhead,'overhead');
+  test(f.ship,'shipping');test(f.commission,'commission',100);test(f.fixed,'fixed fee');test(f.collection,'collection fee');
+  test(c.extra,'other fee');test(c.feeGST,'fee GST',100);
+  test(c.returns,'return rate',100);test(c.rto,'RTO rate',100);
+  if(c.returns>0&&c.rto!==100){test(f.reverse,'return shipping');test(c.damage,'stock loss',100);test(c.retained,'retained charges')}
+  if(c.rto>0)test(c.rtoFee,'RTO charge');
+  if(errors.includes('selling price')){
+    const dependent=['commission','fixed fee','collection fee','shipping','return shipping'];
+    const names=['commission','fixed','collection','ship','reverse'];
+    return {errors:errors.filter(e=>c[names[dependent.indexOf(e)]]!=='auto'),f,p};
+  }
+  if(errors.length)return {errors,f,p};
+  const gst=1+s.gst/100, fg=1+c.feeGST/100;
+  const invoice=s.incl[j]?q:q*gst;
+  const cost=s.credit[j]?invoice/gst:invoice;
+  const net=p/gst;
+  // Fee inputs can be tax-inclusive or tax-exclusive. Packaging, inbound,
+  // advertising and overhead are always entered at their effective cost.
+  const feeFactor=(c.feeCredit?1:fg)/(c.taxIncluded?fg:1);
+  const shipping=f.ship*feeFactor, market=f.total*feeFactor, landed=cost+s.inbound;
+  const common=s.pack+s.ads+s.overhead;
+  const delivered=net-landed-common-shipping-market;
+  const rto=c.rto/100, returned=(1-rto)*c.returns/100, kept=(1-rto)*(1-c.returns/100);
+  const reverse=(f.reverse||0)*feeFactor;
+  const loss=common+reverse+(c.refundShip?0:shipping)+(c.retained||0)*feeFactor+landed*(c.damage||0)/100;
+  const rtoLoss=common+(c.rtoFee||0)*feeFactor;
+  const expected=kept*delivered-returned*loss-rto*rtoLoss;
+  const margin=kept>0?expected/(kept*net)*100:null;
+  // Estimate for one kept sale, before return-period adjustments.
+  const shippingCredit=c.feeCredit?shipping*(fg-1):0;
+  const platformCredit=c.feeCredit?market*(fg-1):0;
+  const feeCredit=shippingCredit+platformCredit;
+  const credit=invoice-cost, totalCredit=credit+feeCredit;
+  const balance=p-net-totalCredit;
+  return {p,errors,f,invoice,net,tax:p-net,cost,landed,shipping,market,common,
+    delivered,kept,returned,rto,reverse,loss,rtoLoss,expected,margin,feeFactor,
+    credit,shippingCredit,platformCredit,feeCredit,totalCredit,gstDue:Math.max(0,balance),excessCredit:Math.max(0,-balance)};
+}
+// Prices are piecewise linear between fee thresholds. Search each interval
+// independently because crossing a slab can turn profit back into a loss.
+function breakEven(s,m=s.market,j=s.supplier){
+  const c=s.channels[m];
+  if(c.returns===100||c.rto===100)return null;
+  const upper=1e7;
+  let lo=1;
+  for(const hi of [...[299,300,500,750,999,1000].filter(x=>x<upper),upper]){
+    const start=result(s,m,j,lo).expected;
+    if(start===undefined)return null;
+    if(start>=-1e-8)return lo;
+    if(hi>lo&&result(s,m,j,hi).expected>=-1e-8){
+      let a=lo,b=hi;
+      while(a<b){let mid=Math.floor((a+b)/2);if(result(s,m,j,mid).expected>=-1e-8)b=mid;else a=mid+1;}
+      return a;
+    }
+    lo=hi+1;
+  }
+  return null;
+}
+function targetPrice(s,m,j,goal){
+ const cap=1e7
+ function enough(p){const r=result(s,m,j,p);return r.margin!=null&&r.margin+1e-8>=goal}
+ let l=1
+ for(let h of [...[299,300,500,750,999,1000].filter(x=>x<cap),cap]){
+ if(enough(l))return l
+ if(enough(h)){while(l<h){let k=Math.floor((l+h)/2);if(enough(k))h=k;else l=k+1}return l}
+ l=h+1
+ }
+ return null
+}
+function compare(s,m,j,goal,price){
+ const be=breakEven(s,m,j),target=targetPrice(s,m,j,goal),r=price?result(s,m,j,price):null
+ let status=!price?'Review':r.errors.length||r.margin==null?'Missing costs':r.expected< -1e-8?'Avoid':r.margin+1e-8>=goal?'Sell':'Consider'
+ return {be,target,r,status}
+}
+const round=x=>Math.round((+x+1e-9)*100)/100
+const money=x=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:0,maximumFractionDigits:2}).format(round(x))
+const sum=(a,f)=>round(a.reduce((s,x)=>s+(+f(x)||0),0))
+function totals(b){
+let lines=b.lines.map(l=>{
+let rate=l.supply==='Taxable'?+l.tax:0,price=round(+l.qty*l.rate*(1-(+l.disc||0)/100)*(1-(+b.discount||0)/100)),base=b.inclusive?round(price/(1+rate/100)):price
+let tax=b.inclusive?round(price-base):round(base*rate/100),cgst=b.local?round(tax/2):0,sgst=b.local?round(tax-cgst):0,igst=b.local?0:tax
+return {...l,base,taxValue:tax,cgst,sgst,igst,amount:round(base+tax)}})
+let out={lines};for(let k of ['base','cgst','sgst','igst','taxValue'])out[k]=sum(lines,x=>x[k])
+out.total=round(out.base+out.taxValue+(+b.adjust||0));return out}
+ const clean=t=>t.toLowerCase().replace(/(\d)\s+(ml|l|kg)\b/g,'$1$2').replace(/[^a-z0-9]+/g,' ').trim()
+const $=s=>document.querySelector(s);
+const tools=['ProfitDesk','MarketScout','Product Hunter','Yadvik Books'];
+const input=(name,label,v,max=1e7,min=0)=>`<label>${label}<input type="number" id="${name}" required min="${min}" max="${max}" step="any" value="${v}"></label>`;
+const select=(id,label,options)=>`<label>${label}<select id="${id}">${options.map((x,i)=>'<option value="'+i+'">'+x+'</option>').join('')}</select></label>`;
+const val=id=>+$('#'+id).value;
+const fmt=x=>x==null?'—':money(x);
+const pct=x=>x==null?'—':x.toFixed(1)+'%';
+const stat=(k,v)=>'<div class="stat">'+k+'<b>'+v+'</b></div>';
+const table=(headers,rows)=>'<table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+const escapeText=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const controls=input('cost','Product cost',110)+input('price','Sale price',299,1e7,0.01);
+const channel=select('market','Marketplace',markets);
+const line=(i,q,r)=>'<div class="grid">'+input('qty'+i,'Quantity',q,100000)+input('rate'+i,'Unit rate',r)+input('tax'+i,'GST %',18,100)+input('disc'+i,'Discount %',0,100)+'</div>';
+const catalogue=[['Cotton pouch',65,229],['Desk organiser',132,349],['Glass jar 500 ml',85,249]];
+$('#shared').innerHTML=input('gst','GST %',18,100)+input('pack','Packaging',9)+input('extra','Other costs per order',5)+input('goal','Target margin %',15,99);
+$('#rates').innerHTML=markets.map((m,i)=>'<h3>'+m+'</h3><div class="grid">'+input('ship'+i,'Outbound shipping',45+i*5)+input('fixed'+i,'Fixed fee',i*8)+input('comm'+i,'Commission %',i*3,100)+input('ret'+i,'Returns %',10,100)+input('rev'+i,'Return shipping',95)+'</div>').join('');
+function scenario(cost,price){
+ return {quotes:[cost],incl:[false],credit:[true],gst:val('gst'),pack:val('pack'),inbound:0,ads:0,overhead:val('extra'),
+ channels:markets.map((_,i)=>({price,ship:val('ship'+i),reverse:val('rev'+i),fixed:val('fixed'+i),commission:val('comm'+i),returns:val('ret'+i),rto:0,feeGST:0,feeCredit:true,taxIncluded:false,extra:0,damage:0,retained:0,refundShip:false}))};
+}
+let page=0;
+const panels=[
+ ['Estimate profit per order',channel+controls],
+ ['Compare one pack across marketplaces',controls+input('price1','Amazon benchmark',319,1e7,.01)+input('price2','Flipkart benchmark',309,1e7,.01)],
+ ['Rank products by expected profit',channel+'<label>Search catalogue<input id="query" type="search" placeholder="Try 500ml"></label>'],
+ ['Check invoice totals',select('local','Supply',['Within state','Interstate'])+select('incl','Rates',['Before GST','Including GST'])]
+];
+function openTool(i){
+ page=i;
+ $('nav').innerHTML=tools.map((t,j)=>'<button aria-pressed="'+(i===j)+'" onclick="openTool('+j+')">'+t+'</button>').join('');
+ $('#settings').hidden=i===3;
+ $('#view').innerHTML='<h2>'+panels[i][0]+'</h2><div class="grid">'+panels[i][1]+'</div>'+
+ (i===2?'<p><small>Add a product to this session. All products use the cost assumptions below.</small></p><div class="grid"><label>Product name<input id="name" maxlength="80" value="New product"></label>'+controls+'</div><p><button class="primary" id="add">Add product</button></p>':'')+
+ (i===3?'<div id="lines"><h3>Item 1</h3>'+line(0,2,100)+'</div><p><button id="more">Add item</button> <button id="less">Remove last</button></p><small>Estimate only. This is not a tax invoice.</small>':'')+'<output aria-live="polite"></output>';
+ if(i===1)$('#price').parentElement.firstChild.textContent='Meesho benchmark';
+ if(i===2)$('#add').onclick=()=>{
+ const name=$('#name').value.trim();
+ if(!name||$('#view input:invalid'))return $('output').textContent='Enter a name and valid prices.';
+ catalogue.push([name,val('cost'),val('price')]);$('#query').value='';render();
+ };
+ if(i===3){
+ $('#more').onclick=()=>{let j=$('#lines').childElementCount/2;$('#lines').insertAdjacentHTML('beforeend','<h3>Item '+(j+1)+'</h3>'+line(j,1,0));render()};
+ $('#less').onclick=()=>{let el=$('#lines');if(el.childElementCount>2){el.lastChild.remove();el.lastChild.remove();render()}};
+ }
+ render();
+}
+function render(){
+ const out=$('output');
+ if($('#view input:invalid')||(page!==3&&$('#settings input:invalid')))return out.textContent='Fill all numbers within their allowed ranges. Enter 0 for a known zero cost.';
+ if(page===3){
+ const lines=Array.from(document.querySelectorAll('#lines .grid'),(_,i)=>({qty:val('qty'+i),rate:val('rate'+i),disc:val('disc'+i),supply:'Taxable',tax:val('tax'+i)}));
+ const b=totals({lines,local:!val('local'),inclusive:!!val('incl')});
+ out.innerHTML=table(['Item','Base','CGST','SGST','IGST','Total'],[...b.lines.map((l,i)=>[i+1,...[l.base,l.cgst,l.sgst,l.igst,l.amount].map(fmt)]),['Total',...[b.base,b.cgst,b.sgst,b.igst,b.total].map(fmt)]])+stat('Invoice total',fmt(b.total));return;
+ }
+ const goal=val('goal');
+ const calc=(cost,p,i)=>compare(scenario(cost,p),i,0,goal,p);
+ if(page===2){
+ const terms=clean($('#query').value).split(' ');
+ const rows=catalogue.filter(([n])=>terms.every(w=>clean(n).includes(w))).map(([n,c,p])=>({n,c,p,...calc(c,p,val('market'))})).sort((a,b)=>b.r.expected-a.r.expected);
+ out.innerHTML=rows.length?table(['Product','Cost','Price','Expected','Margin','Target price'],rows.map(x=>[escapeText(x.n),fmt(x.c),fmt(x.p),fmt(x.r.expected),pct(x.r.margin),fmt(x.target)])):'No matching products.';return;
+ }
+ const c=val('cost'),p=val('price');
+ if(page===1){
+ out.innerHTML=table(['Channel','Benchmark','Expected','Margin','Break-even','Target price','Gap to target'],markets.map((n,i)=>{
+ const price=i?val('price'+i):p,x=calc(c,price,i);
+ return [n,fmt(price),fmt(x.r.expected),pct(x.r.margin),fmt(x.be),fmt(x.target),fmt(x.target==null?null:x.target-price)];
+ }))+'Positive gap means the benchmark needs to rise to reach your target margin.';return;
+ }
+ const {r,be,target}=calc(c,p,val('market'));
+ out.innerHTML='<div class="grid">'+stat('Kept order',fmt(r.delivered))+stat('Expected per order',fmt(r.expected))+stat('Expected margin',pct(r.margin))+stat('Break-even',fmt(be))+stat('Target price',fmt(target))+'</div>'+
+ table(['Order outcome','Probability','Profit or loss'],[['Kept',pct(r.kept*100),fmt(r.delivered)],['Returned',pct(r.returned*100),fmt(-r.loss)]])+
+ 'Kept profit = '+fmt(r.net)+' net sale − '+fmt(c)+' cost − '+fmt(r.common)+' packing and other − '+fmt(r.shipping)+' shipping − '+fmt(r.market)+' fees. Expected margin divides expected profit by expected kept revenue before GST. A dash means no result within the search range.';
+}
+document.addEventListener('input',render);
+openTool(0);
+</script>
+</html>
